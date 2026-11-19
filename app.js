@@ -173,8 +173,8 @@ function iniciarNotificaciones() {
 async function actualizarNotificaciones() {
   const btn = document.getElementById("notif-badge");
   if (!btn || !perfilActual) return;
-  // La subrogante: si el Director activó o desactivó la subrogancia, el menú se ajusta solo.
-  if (perfilActual.rol === "subrogante_director" && await resolverSubrogancia()) { armarTabs(); }
+  // Si activaron o desactivaron la subrogancia de esta persona, el menú se ajusta solo.
+  if (perfilActual.rol === "lector_operativo" && await resolverSubrogancia()) { armarTabs(); }
   const rol = rolEfectivo();
   const partes = [];
   try {
@@ -220,7 +220,7 @@ async function actualizarNotificaciones() {
 
 // ¿La subrogancia de esta persona está vigente? Devuelve true si el estado cambió.
 async function resolverSubrogancia() {
-  if (!perfilActual || perfilActual.rol !== "subrogante_director") { subroganciaVigente = false; return false; }
+  if (!perfilActual || perfilActual.rol !== "lector_operativo") { subroganciaVigente = false; return false; }
   try {
     const { data, error } = await sb.rpc("subrogancia_activa");
     if (error) return false;
@@ -368,7 +368,6 @@ const ROLES = {
   solicitante: "Solicitante",
   solicitante_obras: "Solicitante Dirección de Obras",
   lector_operativo: "Director de Obras",
-  subrogante_director: "Director de Obras (S)",
   lector_pagos: "DAF",
   lector_ejecutivo: "Alcalde",
 };
@@ -385,12 +384,12 @@ function etiquetaRol(rol) {
 // rolVista: solo para el admin, previsualiza la interfaz "como si fuera" otro rol.
 // No cambia nada en la base de datos ni los permisos RLS reales.
 let rolVista = null;
-// Subrogancia: la persona con rol 'subrogante_director' actúa como Director solo
-// mientras el Director/Administrador la tenga activada (la base lo decide en
-// rol_actual(); aquí solo se refleja para armar el menú).
+// Subrogancia: solo cambia la firma. El subrogante es un Director normal; si el
+// Director/Administrador lo designó y la subrogancia está vigente, lo que apruebe
+// sale firmado «(S)» (la base lo marca). Aquí solo se sabe si "yo" soy el subrogante.
 let subroganciaVigente = false;
-const rolEfectivo  = () => rolVista || (perfilActual && (perfilActual.rol === "subrogante_director" && subroganciaVigente ? "lector_operativo" : perfilActual.rol));
-const esSubroganteActuando = () => !rolVista && !!perfilActual && perfilActual.rol === "subrogante_director" && subroganciaVigente;
+const rolEfectivo  = () => rolVista || (perfilActual && perfilActual.rol);
+const esSubroganteActuando = () => !rolVista && subroganciaVigente;
 // Firma y cargo del Director en los PDF: subrogante => "(S)" y su propia firma.
 const cargoDirector = (sub) => sub ? "Director de Obras Municipales (S)" : "Director de Obras Municipales";
 const firmaDirector = (sub) => cargarFirma(sub ? "subrogante.png" : "director.png");
@@ -439,11 +438,10 @@ const TABS = [
   { id: "expedientes", label: "Expedientes", grupo: "Gestión", icono: "expedientes", roles: ["admin", "admin_ito", "lector_operativo", "lector_pagos"], render: vistaExpedientes },
   { id: "bitacora", label: "Bitácora", grupo: "Gestión", icono: "bitacora", roles: ["admin", "lector_operativo", "lector_pagos"], render: vistaBitacora },
   { id: "catalogo", label: "Catálogo", grupo: "Inventario", icono: "catalogo", roles: ["admin", "admin_ito"], render: vistaCatalogo },
-  { id: "espera-subrogancia", label: "Inicio", grupo: null, icono: "resumen", roles: ["subrogante_director"], render: vistaSubroganteEnEspera },
   { id: "subrogancia", label: "Subrogancia", grupo: "Administración", icono: "usuarios", roles: ["admin", "lector_operativo"], visible: () => !esSubroganteActuando(), render: vistaSubrogancia },
   { id: "convenio", label: "Convenio / ferretería", grupo: "Administración", icono: "convenio", roles: ["admin"], render: vistaConvenio },
   { id: "usuarios", label: "Usuarios", grupo: "Administración", icono: "usuarios", roles: ["admin"], render: vistaUsuarios },
-  { id: "clave", label: "Cambiar clave", grupo: "Mi cuenta", icono: "clave", roles: ["admin", "admin_ito", "solicitante", "solicitante_obras", "lector_operativo", "lector_pagos", "lector_ejecutivo", "subrogante_director"], render: () => vistaCambiarClave(false) },
+  { id: "clave", label: "Cambiar clave", grupo: "Mi cuenta", icono: "clave", roles: ["admin", "admin_ito", "solicitante", "solicitante_obras", "lector_operativo", "lector_pagos", "lector_ejecutivo"], render: () => vistaCambiarClave(false) },
 ];
 
 function armarTabs() {
@@ -2971,14 +2969,6 @@ async function vistaConvenio() {
 // sale y la desactiva cuando vuelve. La persona subrogante ve esta pantalla
 // de espera mientras no esté activa.
 // ---------------------------------------------------------------------
-function vistaSubroganteEnEspera() {
-  vista().innerHTML = `<div class="card">
-    <h3>Subrogancia no activa</h3>
-    <p>Quedaste registrado/a como Director de Obras (S), pero el Director todavía no activa la subrogancia.
-    Cuando lo haga, el menú del Director aparecerá aquí automáticamente (se revisa cada minuto y medio).</p>
-  </div>`;
-}
-
 async function vistaSubrogancia() {
   vista().innerHTML = "<div class='card'>Cargando…</div>";
   const { data: e, error } = await sb.rpc("subrogancia_estado");
@@ -2990,14 +2980,14 @@ async function vistaSubrogancia() {
     <div class="card" style="max-width:640px">
       <h3 style="margin-top:0">Subrogancia del Director de Obras</h3>
       ${e.vigente
-        ? `<p><strong>Activa:</strong> ${esc(e.subrogante_nombre || "")} subroga al Director${e.hasta ? " hasta el " + esc(fechaCL(e.hasta)) : " (sin fecha de término)"}. Lo que apruebe sale firmado como «Director de Obras Municipales (S)».</p>
+        ? `<p><strong>Activa:</strong> ${esc(e.subrogante_nombre || "")} subroga al Director${e.hasta ? " hasta el " + esc(fechaCL(e.hasta)) : " (sin fecha de término)"}. Lo que apruebe sale con su firma y «Director de Obras Municipales (S)»; todo lo demás sigue igual.</p>
            <button class="secundario" onclick="cambiarSubrogancia(false)">Desactivar subrogancia (vuelvo yo)</button>`
         : (opciones
           ? `<p class="hint">Sin subrogancia activa. Elige quién te subroga mientras estás ausente.</p>
              <label>Subrogante</label><select id="sub-quien">${opciones}</select>
              <label>Hasta (opcional)</label><input id="sub-hasta" type="date" min="${hoy}">
              <button class="primario" onclick="cambiarSubrogancia(true)">Activar subrogancia</button>`
-          : `<p class="hint">Aún no hay nadie con el rol «Director de Obras (S)». El Administrador debe asignarlo en Usuarios.</p>`)}
+          : `<p class="hint">No hay otro usuario con rol «Director de Obras» para designar. El Administrador lo crea en Usuarios.</p>`)}
       <p class="error oculto" id="sub-error"></p>
     </div>
     ${hist ? `<div class="card" style="max-width:640px"><h4 style="margin-top:0">Historial reciente</h4>
@@ -3013,10 +3003,10 @@ async function cambiarSubrogancia(activar) {
     if (activar) {
       const quien = document.getElementById("sub-quien").value;
       const hasta = document.getElementById("sub-hasta").value || null;
-      if (!await confirmar({ titulo: "Activar subrogancia", texto: "La persona elegida podrá aprobar solicitudes y decidir cotizaciones como Director, y sus documentos saldrán con «(S)».", boton: "Activar" })) return;
+      if (!await confirmar({ titulo: "Activar subrogancia", texto: "Lo que apruebe la persona elegida saldrá firmado con su firma y «(S)». Los flujos no cambian.", boton: "Activar" })) return;
       r = await sb.rpc("activar_subrogancia", { p_subrogante: quien, p_hasta: hasta });
     } else {
-      if (!await confirmar({ titulo: "Desactivar subrogancia", texto: "La persona subrogante dejará de poder aprobar en cuanto su sesión se actualice (máx. 90 s).", boton: "Desactivar" })) return;
+      if (!await confirmar({ titulo: "Desactivar subrogancia", texto: "Lo que se apruebe desde ahora vuelve a salir con la firma del Director.", boton: "Desactivar" })) return;
       r = await sb.rpc("desactivar_subrogancia");
     }
     if (r.error) { err.textContent = r.error.message; err.classList.remove("oculto"); return; }
@@ -3030,7 +3020,7 @@ async function cambiarSubrogancia(activar) {
 // ---------------------------------------------------------------------
 const FIRMAS = [
   { archivo: "director.png", titulo: "Firma y timbre del Director", subtitulo: "Aparecerá en la parte inferior de cada solicitud impresa, una vez aprobada" },
-  { archivo: "subrogante.png", titulo: "Firma del Director de Obras (S) — subrogante", subtitulo: "Se usa en lo que apruebe mientras subroga al Director; el cargo sale como «Director de Obras Municipales (S)»" },
+  { archivo: "subrogante.png", titulo: "Firma del Director de Obras (S) — subrogante", subtitulo: "Se usa en lo que apruebe el subrogante designado mientras subroga; el cargo sale como «Director de Obras Municipales (S)»" },
   { archivo: "ito.png", titulo: "Firma del Encargado de Operaciones (ITO)", subtitulo: "Aparecerá en la parte inferior de cada solicitud impresa" },
 ];
 
