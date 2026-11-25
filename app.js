@@ -1945,7 +1945,7 @@ async function vistaExpediente(id) {
         <div class="exp-seccion"><h4>Cotizaciones que respaldan la compra</h4>
           <span class="hint">${esc(procExp.correlativo)} · enviada el ${fechaCL(procExp.fecha_envio)}</span></div>
         ${comparativoHTML(procExp, ofertasExp)}
-        <p class="hint">${ofertasExp.filter(o => o.archivo_url).map(o => `${enlaceArchivo(o.archivo_url, `Cotización ${esc(o.proveedor)}`)}`).join(" · ") || "Sin archivos adjuntos."}</p>
+        <p class="hint">${ofertasExp.filter(o => o.archivo_url).map(o => `${enlaceArchivo(o.archivo_url, `Original ${esc(o.proveedor)}`)}`).join(" · ") || "Sin archivos adjuntos."}</p>
         ${avanceProceso(procExp, ofertasExp).n === 3 || s.n_orden_compra ? `<div class="acciones acciones-decision">
           ${s.n_orden_compra ? `<button class="primario" onclick="descargarOrdenDesdeExpediente()">Descargar orden de compra (PDF)</button>` : ""}
           ${avanceProceso(procExp, ofertasExp).n === 3 ? `<button class="secundario" onclick="descargarMemoriaDesdeExpediente()">Descargar memoria de cotización (PDF)</button>` : ""}
@@ -3573,6 +3573,10 @@ async function vistaProceso(id) {
   const sinEmitir = enPrep || p.estado === "borrador";
   const editable = p.estado === "emitida";
   const externasCompletas = [2, 3].every(s => totalOferta(items, por[s]));
+  // Cotizaciones nuevas: cada oferta necesita su PDF original del proveedor como respaldo de los montos.
+  const faltanOriginales = p.exige_originales ? SLOTS_COTIZACION.filter(s => !(por[s.slot] && por[s.slot].archivo_url)).length : 0;
+  const enlacesOriginales = SLOTS_COTIZACION.filter(s => por[s.slot] && por[s.slot].archivo_url)
+    .map(s => enlaceArchivo(por[s.slot].archivo_url, `Original ${esc(por[s.slot].proveedor || s.titulo)}`)).join(" · ");
 
   const tarjetaOferta = (s) => {
     const o = por[s.slot];
@@ -3593,7 +3597,7 @@ async function vistaProceso(id) {
       ${s.slot === 1
         ? `<p class="hint">El flete va incluido en los precios del proveedor del contrato.</p>`
         : `<div class="linea-detalle" style="grid-template-columns:1fr 2fr"><div><label>Flete neto (si lo cobra aparte)</label><input class="of-flete" type="number" min="0" step="1" value="${o && Number(o.flete) > 0 ? o.flete : ""}" ${puede ? "" : "disabled"} style="text-align:right"></div></div>`}
-      <label>PDF de la cotización ${o && o.archivo_url ? `· ${enlaceArchivo(o.archivo_url, `ver adjunto actual`)}` : `<span class="hint">(recomendado: queda como respaldo)</span>`}</label>
+      <label>PDF de la cotización ${o && o.archivo_url ? `· ${enlaceArchivo(o.archivo_url, `ver adjunto actual`)}` : (p.exige_originales ? `<span class="hint" style="color:var(--warn)">(obligatorio: PDF original del proveedor, respalda los montos)</span>` : `<span class="hint">(recomendado: queda como respaldo)</span>`)}</label>
       ${puede ? `<input class="of-file" type="file" accept=".pdf,.doc,.docx,image/*">
         <label>…o carga los precios desde el formulario que completó el proveedor</label>
         <input class="of-form" type="file" accept="application/pdf" onchange="cargarPreciosEnTarjeta(${s.slot}, this)">
@@ -3681,6 +3685,7 @@ async function vistaProceso(id) {
         : p.estado === "evaluacion" ? `
           <h4 style="margin-top:0">En evaluación del Director</h4>
           ${esDirector() ? `
+            ${enlacesOriginales ? `<p class="hint">Cotizaciones originales para corroborar los montos: ${enlacesOriginales}</p>` : ""}
             <p class="hint">Revisa la comparación y decide. Al <strong>aprobar</strong> se genera la orden de compra para ${esc(proveedorContrato)} a nombre de la unidad que pidió la cotización, y su solicitud queda aprobada.</p>
             <div class="acciones acciones-decision">
               <button class="primario" onclick="decidirCotizacion('${p.id}','aprobar')">Aprobar compra a Hevia</button>
@@ -3689,7 +3694,9 @@ async function vistaProceso(id) {
             </div>` : `<p class="hint">Enviada al Director para su evaluación.</p>`}`
         : `
           <h4 style="margin-top:0">Enviar al Director</h4>
-          ${completas === 3
+          ${completas === 3 && faltanOriginales
+            ? `<p class="hint" style="color:var(--warn)">Falta adjuntar el PDF original del proveedor en ${faltanOriginales} cotización(es). Los 3 originales son el respaldo de los montos y se necesitan para enviarla al Director.</p>`
+          : completas === 3
             ? (esITO
               ? `<p class="hint">Ya están las 3 cotizaciones. Al enviarla, el Director revisa la comparación y decide si se compra a ${esc(proveedorContrato)}.</p>
                  <button class="primario" onclick="enviarProcesoAlDirector('${p.id}')">Enviar al Director</button>`
@@ -4088,6 +4095,7 @@ async function enviarProcesoAlDirector(id) {
     const por = {};
     (ofertas || []).forEach(o => { por[o.slot] = o; });
     if (!SLOTS_COTIZACION.every(s => totalOferta(p.items || [], por[s.slot]))) { alert("Faltan cotizaciones completas."); return; }
+    if (p.exige_originales && !SLOTS_COTIZACION.every(s => por[s.slot] && por[s.slot].archivo_url)) { alert("Cada una de las 3 cotizaciones necesita adjunto su PDF original del proveedor."); return; }
     if (!await confirmar({ titulo: "Enviar al Director", texto: "El Director revisa la comparación de las 3 cotizaciones y decide si se compra a Hevia. Mientras la evalúa, las cotizaciones no se pueden modificar.", boton: "Enviar al Director" })) return;
     const { error } = await sb.from("proceso_cotizacion").update({ estado: "evaluacion" }).eq("id", id);
     if (error) { alert("No se pudo enviar: " + error.message); return; }
