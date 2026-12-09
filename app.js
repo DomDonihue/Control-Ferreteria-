@@ -3432,7 +3432,14 @@ async function leerFormularioProceso(file) {
   if (!window.PDFLib) { msg.textContent = "No se pudo cargar el lector de PDF (revisa la conexión)."; return; }
   msg.textContent = "Leyendo el PDF…";
   try {
-    const d = await extraerFormularioPDF(file);
+    let d = { items: [] };
+    try { d = await extraerFormularioPDF(file); } catch { /* sin campos de formulario: se prueba como cotización de texto */ }
+    let desdeCotizacion = false;
+    if (!d.items.length) {
+      // Cotización de un proveedor (PDF de texto): se toman sus productos y cantidades.
+      const tomados = itemsDesdeLineas(await lineasDePdf(file));
+      if (tomados.length) { d = { ...d, items: tomados }; desdeCotizacion = true; }
+    }
     const set = (id, v) => { const el = document.getElementById(id); if (el && v) el.value = v; };
     set("np-resp", d.responsable); set("np-ubic", d.ubicacion); set("np-motivo", d.motivo);
 
@@ -3452,7 +3459,7 @@ async function leerFormularioProceso(file) {
     }
     const sinUnidad = d.items.filter(it => !it.unidad).length;
     msg.textContent = d.items.length
-      ? `Se leyeron ${d.items.length} producto(s) del formulario.${sinUnidad ? ` ${sinUnidad} venía(n) sin unidad de medida: quedó "un", corrígela si es otra.` : ""} Revisa los datos y anota los precios de las cotizaciones.`
+      ? `Se leyeron ${d.items.length} producto(s) ${desdeCotizacion ? "de la cotización del proveedor (sin unidad de medida: revisa unidades y datos)" : "del formulario"}.${sinUnidad ? ` ${sinUnidad} venía(n) sin unidad de medida: quedó "un", corrígela si es otra.` : ""} Revisa los datos y anota los precios de las cotizaciones.`
       : "No se encontraron productos en el formulario. Agrégalos a mano.";
   } catch (e) {
     msg.textContent = "No se pudo leer el PDF: " + e.message + ". Llena el formulario a mano.";
