@@ -3259,7 +3259,7 @@ function pintarOfertasExt() {
       <label>PDF de la cotización ${o.archivo_url ? `· ${enlaceArchivo(o.archivo_url, `ver adjunto actual`)}` : ""}</label>
       <input class="ne-file" type="file" accept=".pdf,.doc,.docx,image/*">
       <p class="hint ne-file-msg">${o.file ? "Archivo elegido: " + esc(o.file.name) : (o.archivo_url ? "Ya hay un archivo adjunto; elige otro solo si quieres reemplazarlo." : "Adjunta la cotización recibida del proveedor.")}</p>
-      ${procesoItems.length ? `<label>…o carga los precios desde el formulario que completó el proveedor</label>
+      ${procesoItems.length ? `<label>…o carga los precios desde el PDF del proveedor (su cotización o el formulario completado)</label>
       <input class="ne-form" type="file" accept="application/pdf">
       <p class="hint ne-form-msg">${esc(o.msgForm || "Lee el valor neto de cada producto del formulario de cotización que te devolvió el proveedor.")}</p>` : ""}
     </div>`;
@@ -3281,7 +3281,12 @@ function pintarOfertasExt() {
       if (!f) return;
       try {
         const r = await preciosDesdeFormulario(f, procesoItems);
-        if (r.leidos) o.precios = r.precios;
+        if (r.leidos) {
+          o.precios = r.precios;
+          if (r.numero && !o.numero) o.numero = r.numero;
+          if (r.fecha && !o.fecha) o.fecha = r.fecha;
+          if (r.formato === "cotizacion" && !o.file) o.file = f;   // la cotización original queda como respaldo
+        }
         o.msgForm = mensajePreciosFormulario(r);
       } catch (err) { o.msgForm = "No se pudo leer el PDF: " + err.message; }
       pintarOfertasExt();
@@ -3324,24 +3329,102 @@ async function extraerFormularioPDF(file) {
 // productos de la solicitud (primero por nombre; si no calza, por posición).
 async function preciosDesdeFormulario(file, items) {
   if (!window.PDFLib) throw new Error("no se cargó el lector de PDF (revisa la conexión)");
-  const d = await extraerFormularioPDF(file);
+  let d = { items: [] };
+  try { d = await extraerFormularioPDF(file); } catch { /* no es un PDF con campos: se prueba como cotización de texto */ }
+  let formato = "formulario", numero = "", fecha = "";
+  if (!d.items.some(it => it.precio > 0)) {
+    // Cotización propia del proveedor (p. ej. Importadora Hevia): líneas de texto
+    // «cantidad  descripción  $ valor unitario  $ subtotal».
+    const lineas = await lineasDePdf(file);
+    d = { items: itemsDesdeLineas(lineas) };
+    ({ numero, fecha } = datosCotizacionTexto(lineas));
+    formato = "cotizacion";
+  }
   const norm = (t) => (t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const palabras = (t) => new Set((t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2));
+  const similitud = (a, b) => { const A = palabras(a), B = palabras(b); if (!A.size || !B.size) return 0; let c = 0; A.forEach(w => { if (B.has(w)) c++; }); return c / Math.min(A.size, B.size); };
   const precios = items.map(() => "");
-  let leidos = 0, sinCalzar = 0;
+  const usados = new Set();
+  let leidos = 0, sinCalzar = 0, otraCantidad = 0;
   d.items.forEach((it, i) => {
     if (!(it.precio > 0)) return;
-    let idx = items.findIndex(x => norm(x.producto) === norm(it.producto));
-    if (idx < 0 && items[i]) { idx = i; sinCalzar++; }
-    if (idx >= 0) { precios[idx] = it.precio; leidos++; }
+    let idx = items.findIndex((x, k) => !usados.has(k) && norm(x.producto) === norm(it.producto));
+    if (idx < 0) {   // nombre parecido (la cotización puede abreviar o tener otra ortografía)
+      let mejor = 0.6;
+      items.forEach((x, k) => { if (usados.has(k)) return; const s = similitud(x.producto, it.producto); if (s >= mejor) { mejor = s; idx = k; } });
+    }
+    if (idx < 0 && items[i] && !usados.has(i)) { idx = i; sinCalzar++; }
+    if (idx >= 0) {
+      usados.add(idx); precios[idx] = it.precio; leidos++;
+      if (formato === "cotizacion" && Number(items[idx].cantidad) !== Number(it.cantidad)) otraCantidad++;
+    }
   });
-  return { precios, leidos, sinCalzar, sinPrecio: items.length - leidos };
+  return { precios, leidos, sinCalzar, sinPrecio: items.length - leidos, otraCantidad, formato, numero, fecha, sobran: Math.max(0, d.items.filter(it => it.precio > 0).length - leidos) };
 }
 
 function mensajePreciosFormulario(r) {
-  if (!r.leidos) return "No se encontraron valores netos en ese PDF. ¿El proveedor lo completó y lo guardó con el botón de descarga (no con «Imprimir a PDF»)?";
-  return `Se leyeron ${r.leidos} precio(s).` +
+  if (!r.leidos) return "No se encontraron valores netos en ese PDF. Si es un formulario, ¿el proveedor lo completó y lo guardó con el botón de descarga (no con «Imprimir a PDF»)? Si es su cotización, debe ser el PDF original (no una foto ni un escaneo).";
+  return `Se leyeron ${r.leidos} precio(s)${r.formato === "cotizacion" ? " de la cotización del proveedor" : ""}.` +
     (r.sinCalzar ? ` ${r.sinCalzar} se asignaron por posición porque el nombre del producto no coincide: revísalos.` : "") +
+    (r.otraCantidad ? ` ${r.otraCantidad} producto(s) tienen una cantidad distinta a la solicitada: revísalos.` : "") +
+    (r.sobran ? ` ${r.sobran} línea(s) de la cotización no corresponden a ningún producto de la solicitud.` : "") +
     (r.sinPrecio ? ` Faltan ${r.sinPrecio} producto(s) sin valor neto.` : "");
+}
+
+// --- Lectura de cotizaciones en PDF de texto (no formulario) ------------------
+let _pdfjsPromesa = null;
+function cargarPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (!_pdfjsPromesa) _pdfjsPromesa = new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    s.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"; res(window.pdfjsLib); };
+    s.onerror = () => { _pdfjsPromesa = null; rej(new Error("no se pudo cargar el lector de texto de PDF (revisa la conexión)")); };
+    document.head.appendChild(s);
+  });
+  return _pdfjsPromesa;
+}
+
+// Devuelve el texto del PDF como líneas (las piezas que están a la misma altura se unen de izquierda a derecha).
+async function lineasDePdf(file) {
+  const pdfjs = await cargarPdfJs();
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
+  const lineas = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const tc = await (await pdf.getPage(n)).getTextContent();
+    const piezas = tc.items.filter(it => it.str.trim()).sort((a, b) => b.transform[5] - a.transform[5]);
+    const filas = [];
+    piezas.forEach(it => {
+      const fila = filas[filas.length - 1];
+      if (fila && Math.abs(fila.y - it.transform[5]) <= 2.5) fila.its.push(it); else filas.push({ y: it.transform[5], its: [it] });
+    });
+    filas.forEach(f => lineas.push(f.its.sort((a, b) => a.transform[4] - b.transform[4]).map(i => i.str.trim()).join(" ").replace(/\s+/g, " ")));
+  }
+  return lineas;
+}
+
+// Líneas de producto: «46 Plancha de zinc … $ 10.808 $ 497.168». Solo se aceptan las que cuadran
+// (cantidad × valor unitario = subtotal) para no leer por error otros números del documento.
+function itemsDesdeLineas(lineas) {
+  const items = [];
+  lineas.forEach(l => {
+    const m = l.match(/^\s*(\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+)\s+(.+?)\s+\$\s*(\d{1,3}(?:\.\d{3})*|\d+)\s+\$\s*(\d{1,3}(?:\.\d{3})*|\d+)\s*$/);
+    if (!m) return;
+    const cantidad = parseFloat(m[1].replace(/\./g, "").replace(",", "."));
+    const precio = parseInt(m[3].replace(/\./g, ""), 10), subtotal = parseInt(m[4].replace(/\./g, ""), 10);
+    if (!(cantidad > 0) || !(precio > 0)) return;
+    if (Math.abs(cantidad * precio - subtotal) > Math.max(2, cantidad)) return;
+    items.push({ producto: m[2].trim(), cantidad, unidad: "", precio });
+  });
+  return items;
+}
+
+// N° y fecha de emisión de la cotización (si el PDF los trae).
+function datosCotizacionTexto(lineas) {
+  const t = lineas.join(" ");
+  const n = t.match(/COTIZACI[ÓO]N\s*N\s*[°º.]?\s*:?\s*(\d+)/i);
+  const f = t.match(/FECHA\s+EMISI[ÓO]N:?\s*(\d{2})\/(\d{2})\/(\d{4})/i);
+  return { numero: n ? n[1] : "", fecha: f ? `${f[3]}-${f[2]}-${f[1]}` : "" };
 }
 
 async function leerFormularioProceso(file) {
@@ -3599,9 +3682,9 @@ async function vistaProceso(id) {
         : `<div class="linea-detalle" style="grid-template-columns:1fr 2fr"><div><label>Flete neto (si lo cobra aparte)</label><input class="of-flete" type="number" min="0" step="1" value="${o && Number(o.flete) > 0 ? o.flete : ""}" ${puede ? "" : "disabled"} style="text-align:right"></div></div>`}
       <label>PDF de la cotización ${o && o.archivo_url ? `· ${enlaceArchivo(o.archivo_url, `ver adjunto actual`)}` : (p.exige_originales ? `<span class="hint" style="color:var(--warn)">(obligatorio: PDF original del proveedor, respalda los montos)</span>` : `<span class="hint">(recomendado: queda como respaldo)</span>`)}</label>
       ${puede ? `<input class="of-file" type="file" accept=".pdf,.doc,.docx,image/*">
-        <label>…o carga los precios desde el formulario que completó el proveedor</label>
+        <label>…o carga los precios desde el PDF del proveedor (su cotización o el formulario completado)</label>
         <input class="of-form" type="file" accept="application/pdf" onchange="cargarPreciosEnTarjeta(${s.slot}, this)">
-        <p class="hint of-form-msg">Lee el valor neto de cada producto del formulario de cotización que te devolvió el proveedor. Después pulsa «Guardar esta cotización».</p>
+        <p class="hint of-form-msg">Lee el valor neto de cada producto, el N° y la fecha de la cotización, y deja el PDF adjunto como respaldo. Después pulsa «Guardar esta cotización».</p>
         <button class="primario" onclick="guardarOferta('${p.id}', ${s.slot})">Guardar esta cotización</button>
         <p class="error oculto of-error"></p>` : (editable ? `<p class="hint">La cotización del proveedor del contrato la registra el ITO.</p>` : "")}
     </div>`;
@@ -4051,6 +4134,14 @@ async function cargarPreciosEnTarjeta(slot, input) {
         const i = items.findIndex(it => it.id === inp.dataset.item);
         if (i >= 0 && r.precios[i] !== "") inp.value = r.precios[i];
       });
+      const num = card.querySelector(".of-num"), fec = card.querySelector(".of-fecha");
+      if (r.numero && num && !num.value) num.value = r.numero;
+      if (r.fecha && fec && !fec.value) fec.value = r.fecha;
+      // Si es la cotización original del proveedor y aún no hay archivo, queda adjunta como respaldo.
+      const adj = card.querySelector(".of-file");
+      if (r.formato === "cotizacion" && adj && !adj.files.length && !card.dataset.archivo) {
+        try { const dt = new DataTransfer(); dt.items.add(f); adj.files = dt.files; } catch { /* el navegador no lo permite: se adjunta a mano */ }
+      }
     }
     msg.textContent = mensajePreciosFormulario(r) + (r.leidos ? " Pulsa «Guardar esta cotización» para registrarlos." : "");
   } catch (err) { msg.textContent = "No se pudo leer el PDF: " + err.message; }
