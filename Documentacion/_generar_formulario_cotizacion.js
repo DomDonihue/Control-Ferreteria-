@@ -2,7 +2,7 @@
 // necesario para pedir una cotización desde la Dirección de Obras. La app lo lee en
 // Cotización Obras -> Nueva solicitud de cotización (extraerFormularioPDF en app.js).
 //
-// Campos: unidad_interna (lista), responsable, ubicacion, motivo,
+// Campos: unidad_interna (lista), responsable, ubicacion, motivo, proveedor,
 //         producto_N, cantidad_N, unidad_N, valor_neto_N  (N = 1 a 15)
 //
 // Uso (desde esta carpeta):   npm i pdf-lib   y luego   node _generar_formulario_cotizacion.js
@@ -58,21 +58,24 @@ const LUGAR = "Avenida Estación 344, Doñihue";
   campo("ubicacion", M, 638, W, 20);
   texto("Motivo / para qué se necesitan", M, 622, { size: 8, font: negrita });
   campo("motivo", M, 584, W, 34, true);
-  texto("Lugar de entrega:", M, 566, { size: 9, font: negrita });
-  texto(LUGAR, M + 85, 566, { size: 9 });
-  linea(550);
+  texto("Lugar de entrega:", M, 548, { size: 9, font: negrita });
+  texto(LUGAR, M + 85, 548, { size: 9 });
+  // Proveedor al que se pide la cotización (Easy, Sodimac, Construmart, otra ferretería…).
+  texto("Proveedor al que se solicita la cotización", M + W / 2 + 8, 570, { size: 8, font: negrita });
+  campo("proveedor", M + W / 2 + 8, 544, mitad, 22);
+  linea(530);
 
   // 2. Productos
-  texto("2. Productos a cotizar", M, 532, { size: 13, font: negrita, color: azul });
+  texto("2. Productos a cotizar", M, 512, { size: 13, font: negrita, color: azul });
   const xProd = M + 34, wProd = 228, wCant = 58, wUni = 96;
   const xCant = xProd + wProd + 4, xUni = xCant + wCant + 4, xVal = xUni + wUni + 4, wVal = M + W - xVal;
-  texto("N°", M + 6, 514, { size: 8, font: negrita });
-  texto("Producto (con sus especificaciones)", xProd, 514, { size: 8, font: negrita });
-  texto("Cantidad", xCant, 514, { size: 8, font: negrita });
-  texto("Unidad de medida", xUni, 514, { size: 8, font: negrita });
-  texto("Valor neto ($)", xVal, 514, { size: 8, font: negrita });
+  texto("N°", M + 6, 494, { size: 8, font: negrita });
+  texto("Producto (con sus especificaciones)", xProd, 494, { size: 8, font: negrita });
+  texto("Cantidad", xCant, 494, { size: 8, font: negrita });
+  texto("Unidad de medida", xUni, 494, { size: 8, font: negrita });
+  texto("Valor neto ($)", xVal, 494, { size: 8, font: negrita });
   for (let i = 0; i < FILAS; i++) {
-    const y = 488 - i * 26;
+    const y = 468 - i * 26;
     texto(String(i + 1), M + 8, y + 7, { size: 9, color: gris });
     campo(`producto_${i + 1}`, xProd, y, wProd, 22);
     campo(`cantidad_${i + 1}`, xCant, y, wCant, 22);

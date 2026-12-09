@@ -3283,6 +3283,7 @@ function pintarOfertasExt() {
         const r = await preciosDesdeFormulario(f, procesoItems);
         if (r.leidos) {
           o.precios = r.precios;
+          if (r.proveedor && !o.proveedor) o.proveedor = r.proveedor;
           if (r.numero && !o.numero) o.numero = r.numero;
           if (r.fecha && !o.fecha) o.fecha = r.fecha;
           if (r.formato === "cotizacion" && !o.file) o.file = f;   // la cotización original queda como respaldo
@@ -3321,6 +3322,7 @@ async function extraerFormularioPDF(file) {
     responsable: T("responsable") || T("responsable_requerimiento"),
     ubicacion: T("ubicacion") || T("ubicacion_uso"),
     motivo: T("motivo") || T("fundamento") || T("desc_requerimiento"),
+    proveedor: T("proveedor"),
     items,
   };
 }
@@ -3331,7 +3333,7 @@ async function preciosDesdeFormulario(file, items) {
   if (!window.PDFLib) throw new Error("no se cargó el lector de PDF (revisa la conexión)");
   let d = { items: [] };
   try { d = await extraerFormularioPDF(file); } catch { /* no es un PDF con campos: se prueba como cotización de texto */ }
-  let formato = "formulario", numero = "", fecha = "";
+  let formato = "formulario", numero = "", fecha = "", proveedor = d.proveedor || "";
   if (!d.items.some(it => it.precio > 0)) {
     // Cotización propia del proveedor (p. ej. Importadora Hevia): líneas de texto
     // «cantidad  descripción  $ valor unitario  $ subtotal».
@@ -3359,7 +3361,7 @@ async function preciosDesdeFormulario(file, items) {
       if (formato === "cotizacion" && Number(items[idx].cantidad) !== Number(it.cantidad)) otraCantidad++;
     }
   });
-  return { precios, leidos, sinCalzar, sinPrecio: items.length - leidos, otraCantidad, formato, numero, fecha, sobran: Math.max(0, d.items.filter(it => it.precio > 0).length - leidos) };
+  return { precios, leidos, sinCalzar, sinPrecio: items.length - leidos, otraCantidad, formato, numero, fecha, proveedor, sobran: Math.max(0, d.items.filter(it => it.precio > 0).length - leidos) };
 }
 
 function mensajePreciosFormulario(r) {
@@ -4141,7 +4143,8 @@ async function cargarPreciosEnTarjeta(slot, input) {
         const i = items.findIndex(it => it.id === inp.dataset.item);
         if (i >= 0 && r.precios[i] !== "") inp.value = r.precios[i];
       });
-      const num = card.querySelector(".of-num"), fec = card.querySelector(".of-fecha");
+      const num = card.querySelector(".of-num"), fec = card.querySelector(".of-fecha"), prov = card.querySelector(".of-prov");
+      if (r.proveedor && prov && !prov.value) prov.value = r.proveedor;
       if (r.numero && num && !num.value) num.value = r.numero;
       if (r.fecha && fec && !fec.value) fec.value = r.fecha;
       // Si es la cotización original del proveedor y aún no hay archivo, queda adjunta como respaldo.
