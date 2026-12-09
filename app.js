@@ -3281,8 +3281,14 @@ function pintarOfertasExt() {
       if (!f) return;
       try {
         const r = await preciosDesdeFormulario(f, procesoItems);
+        if (r.esHevia) {
+          o.msgForm = "Esa es la cotización de Hevia (proveedor del contrato): no va aquí. La sube el ITO después de emitir la solicitud. No se cambió nada de esta tarjeta.";
+          pintarOfertasExt();
+          return;
+        }
         if (r.leidos) {
-          o.precios = r.precios;
+          // Se actualizan solo los productos leídos; los demás conservan lo que ya estaba anotado.
+          o.precios = r.precios.map((v, k) => (v !== "" ? v : (o.precios[k] ?? "")));
           if (r.proveedor && !o.proveedor) o.proveedor = r.proveedor;
           if (r.numero && !o.numero) o.numero = r.numero;
           if (r.fecha && !o.fecha) o.fecha = r.fecha;
@@ -3333,7 +3339,7 @@ async function preciosDesdeFormulario(file, items) {
   if (!window.PDFLib) throw new Error("no se cargó el lector de PDF (revisa la conexión)");
   let d = { items: [] };
   try { d = await extraerFormularioPDF(file); } catch { /* no es un PDF con campos: se prueba como cotización de texto */ }
-  let formato = "formulario", numero = "", fecha = "", proveedor = d.proveedor || "";
+  let formato = "formulario", numero = "", fecha = "", proveedor = d.proveedor || "", esHevia = false;
   if (!d.items.some(it => it.precio > 0)) {
     // Cotización propia del proveedor (p. ej. Importadora Hevia): líneas de texto
     // «cantidad  descripción  $ valor unitario  $ subtotal».
@@ -3341,6 +3347,7 @@ async function preciosDesdeFormulario(file, items) {
     d = { items: itemsDesdeLineas(lineas) };
     ({ numero, fecha } = datosCotizacionTexto(lineas));
     formato = "cotizacion";
+    esHevia = /hevia/i.test(lineas.join(" "));
   }
   const norm = (t) => (t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "");
   const palabras = (t) => new Set((t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2));
@@ -3361,7 +3368,7 @@ async function preciosDesdeFormulario(file, items) {
       if (formato === "cotizacion" && Number(items[idx].cantidad) !== Number(it.cantidad)) otraCantidad++;
     }
   });
-  return { precios, leidos, sinCalzar, sinPrecio: items.length - leidos, otraCantidad, formato, numero, fecha, proveedor, sobran: Math.max(0, d.items.filter(it => it.precio > 0).length - leidos) };
+  return { precios, leidos, sinCalzar, sinPrecio: items.length - leidos, otraCantidad, formato, numero, fecha, proveedor, esHevia, sobran: Math.max(0, d.items.filter(it => it.precio > 0).length - leidos) };
 }
 
 function mensajePreciosFormulario(r) {
