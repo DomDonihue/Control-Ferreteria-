@@ -3721,6 +3721,16 @@ async function vistaProceso(id) {
         <div><div class="d-k">Motivo</div>${esc(p.motivo) || "—"}</div>
       </div>
       ${p.estado === "emitida" && p.motivo_devolucion ? `<p class="error" style="margin-top:.8rem">Devuelta por el Director: ${esc(p.motivo_devolucion)}</p>` : ""}
+      ${p.estado === "emitida" && esITO ? `
+        <details style="margin-top:.8rem" ${p.motivo_devolucion ? "open" : ""}>
+          <summary><strong>Completar ubicación y motivo</strong></summary>
+          <label>Ubicación de uso de los materiales</label>
+          <textarea id="pc-ubic" rows="2">${esc(p.ubicacion || "")}</textarea>
+          <label>Motivo / para qué se necesitan</label>
+          <textarea id="pc-motivo" rows="2">${esc(p.motivo || "")}</textarea>
+          <button class="secundario" onclick="guardarDatosProceso('${p.id}')">Guardar ubicación y motivo</button>
+          <p class="error oculto" id="pc-datos-error"></p>
+        </details>` : ""}
       <table style="margin-top:1rem">
         <tr><th>Producto</th><th class="num">Cantidad</th><th>Unidad</th></tr>
         ${items.map(it => `<tr><td>${esc(it.producto)}</td><td class="num">${esc(it.cantidad)}</td><td>${esc(it.unidad)}</td></tr>`).join("")}
@@ -3803,6 +3813,21 @@ async function vistaProceso(id) {
             : `<p class="hint">Faltan ${3 - completas} cotización(es) completa(s) para enviarla al Director. Cada una necesita proveedor y el precio de todos los productos.</p>`}
           <p class="error oculto" id="pc-error"></p>`}
       </div>` : ""}`;
+}
+
+// El ITO completa ubicación y motivo de una cotización ya emitida (los productos no cambian).
+async function guardarDatosProceso(id) {
+  if (!_lock()) return;
+  try {
+    const err = document.getElementById("pc-datos-error");
+    err.classList.add("oculto");
+    const ubicacion = document.getElementById("pc-ubic").value.trim();
+    const motivo = document.getElementById("pc-motivo").value.trim();
+    if (!ubicacion) { err.textContent = "Indica la ubicación de uso de los materiales."; err.classList.remove("oculto"); return; }
+    const { error } = await sb.from("proceso_cotizacion").update({ ubicacion, motivo: motivo || null }).eq("id", id);
+    if (error) { err.textContent = "No se pudo guardar: " + error.message; err.classList.remove("oculto"); return; }
+    vistaProceso(id);
+  } finally { _unlock(); }
 }
 
 // Del borrador privado a "por emitir": desde aquí el ITO la ve y recibe el aviso.
