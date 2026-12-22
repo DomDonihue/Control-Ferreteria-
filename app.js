@@ -1720,7 +1720,7 @@ function enlaceArchivo(url, texto) {
 async function vistaExpedientes(filtroUnidad) {
   vista().innerHTML = "<div class='card'>Cargando…</div>";
   const [{ data: solsTodas, error }, { data: guias }, { data: facturas }] = await Promise.all([
-    cargarTodas(() => sb.from("solicitud").select("*, unidad(nombre)").order("creado_en", { ascending: false }).order("id")),
+    cargarTodas(() => sb.from("solicitud").select("*, unidad(nombre), solicitud_detalle(cantidad_solicitada, precio_unitario_neto, articulo(precio_neto))").order("creado_en", { ascending: false }).order("id")),
     cargarTodas(() => sb.from("guia_despacho").select("solicitud_id, monto_bruto, anulado").order("id")),
     cargarTodas(() => sb.from("factura").select("solicitud_id, monto_bruto, anulado").order("id")),
   ]);
@@ -1730,17 +1730,25 @@ async function vistaExpedientes(filtroUnidad) {
 
   const cuenta = (arr, id) => (arr || []).filter(x => x.solicitud_id === id && !x.anulado);
   // Guías y factura vigentes de una solicitud y su total (la factura manda sobre las guías).
+  // Si aún no hay guías ni factura (p. ej. solicitud aprobada), se muestra el monto
+  // estimado por precios del contrato + IVA, solo a quien ya lo ve en Solicitudes.
+  const verEstimado = esDirector() || puedeOperar();
   const datosExp = (s) => {
     const g = cuenta(guias, s.id);
     const f = cuenta(facturas, s.id);
-    const totalBruto = f.length ? f.reduce((a, x) => a + Number(x.monto_bruto || 0), 0)
-                                : g.reduce((a, x) => a + Number(x.monto_bruto || 0), 0);
-    return { g, f, totalBruto };
+    let totalBruto = f.length ? f.reduce((a, x) => a + Number(x.monto_bruto || 0), 0)
+                              : g.reduce((a, x) => a + Number(x.monto_bruto || 0), 0);
+    let estimado = false;
+    if (!totalBruto && verEstimado && s.estado !== "rechazada") {
+      const det = s.solicitud_detalle || [];
+      if (det.some(d => valorUnitarioNeto(d) != null)) { totalBruto = totalesDetalle(det).bruto; estimado = true; }
+    }
+    return { g, f, totalBruto, estimado };
   };
   vista().innerHTML = `
     <div class="card">
       <h3 style="margin-top:0">Expedientes de solicitudes</h3>
-      <p class="hint">Cada solicitud reúne su hoja, las guías de despacho y la factura. Haz clic para abrir el expediente.</p>
+      <p class="hint">Cada solicitud reúne su hoja y su factura. Haz clic para abrir el expediente.</p>
       ${filtroUnidad ? `<p class="hint">Filtrado por unidad: <strong>${esc(filtroUnidad)}</strong> · <a href="#" onclick="vistaExpedientes();return false;">quitar filtro</a></p>` : ""}
       ${listaBarra("exp", ESTADOS_SOLICITUD)}
     </div>
@@ -1749,16 +1757,15 @@ async function vistaExpedientes(filtroUnidad) {
     (s) => `${numSol(s)} ${s.motivo} ${s.unidad?.nombre} ${s.solicitante} ${s.fecha_solicitud}`,
     null,
     (s) => {
-          const { g, f, totalBruto } = datosExp(s);
+          const { g, f, totalBruto, estimado } = datosExp(s);
           return `<tr>
             <td class="num">${esc(numSol(s)) || "—"}</td>
             <td>${s.fecha_solicitud || ""}</td>
             <td>${esc(s.unidad?.nombre)}</td>
             <td>${pillTipoSolicitud(s.tipo, s)}${esc(s.motivo)}</td>
             <td><span class="pill ${s.estado}">${s.estado}</span></td>
-            <td class="num">${g.length || "—"}</td>
             <td>${f.length ? '<span class="pill facturada">sí</span>' : "—"}</td>
-            <td class="num">${totalBruto ? money(totalBruto) : "—"}</td>
+            <td class="num">${totalBruto ? (estimado ? `<span title="Estimado según precios del contrato + IVA (aún sin guías ni factura)">~${money(totalBruto)}</span>` : money(totalBruto)) : "—"}</td>
             <td><button class="secundario" onclick="abrirExpediente('${s.id}')">Abrir</button></td>
           </tr>`;
     },
@@ -1770,7 +1777,6 @@ async function vistaExpedientes(filtroUnidad) {
       { titulo: "Unidad", valor: (s) => s.unidad?.nombre || null },
       { titulo: "Motivo", valor: (s) => s.motivo || null },
       { titulo: "Estado", valor: (s) => (s.estado ? ESTADOS_SOLICITUD.indexOf(s.estado) : null) },
-      { titulo: "Guías", clase: "num", valor: (s) => datosExp(s).g.length },
       { titulo: "Factura", valor: (s) => datosExp(s).f.length },
       { titulo: "Total bruto", clase: "num", valor: (s) => datosExp(s).totalBruto || null },
       { titulo: "" },
@@ -1954,10 +1960,11 @@ async function vistaExpediente(id) {
 
     ${especial ? bloqueCompraEspecial(s, cotizaciones || [], opero) : ""}
 
-    <!-- GUÍAS DE DESPACHO -->
-    <div class="card">
+    <!-- GUÍAS DE DESPACHO: ya no se ingresan (solo llega factura). El bloque solo
+         aparece si el expediente tiene guías antiguas, para poder consultarlas. -->
+    ${guiasVisibles.length ? `<div class="card">
       <div class="exp-seccion"><h4>Guías de despacho</h4><span class="hint">${guiasVisibles.length} registrada(s)</span></div>
-      ${guiasVisibles.length ? `
+      ${`
         <table>
           <tr><th>N°</th><th>Fecha</th><th>Ingreso</th><th class="num">Neto</th><th class="num">IVA</th><th class="num">Bruto</th><th>Adjunto</th><th></th></tr>
           ${guiasVisibles.map(g => `<tr>
@@ -1978,30 +1985,8 @@ async function vistaExpediente(id) {
             <td></td><td></td>
           </tr>
         </table>
-      ` : `<p class="hint">Aún no hay guías de despacho registradas.</p>`}
-
-      ${opero ? `
-        <div style="border-top:1px solid var(--border);margin-top:1rem;padding-top:1rem">
-          <h4 style="margin-top:0">Registrar guía de despacho</h4>
-          <div class="linea-detalle" style="grid-template-columns:1fr 1fr 1fr">
-            <div><label>N° guía</label><input id="gd-num" placeholder="Ej: 000123"></div>
-            <div><label>Fecha de la guía</label><input id="gd-fecha" type="date"></div>
-            <div><label>Fecha de ingreso al sistema</label><input id="gd-ingreso" type="date" value="${hoyISO()}"></div>
-          </div>
-          <div class="linea-detalle" style="grid-template-columns:1fr 1fr 1fr">
-            <div><label>Monto neto</label><input id="gd-neto" type="number" min="0" step="1" oninput="recalcMontos('gd')"></div>
-            <div><label>IVA (19%)</label><input id="gd-iva" type="number" min="0" step="1"></div>
-            <div><label>Monto bruto</label><input id="gd-bruto" type="number" min="0" step="1"></div>
-          </div>
-          <label>Adjuntar guía de despacho (PDF o foto)</label>
-          <input id="gd-archivo" type="file" accept=".pdf,image/*">
-          <label>Observación (opcional)</label>
-          <input id="gd-obs" placeholder="Ej: despacho parcial — falta la tubería">
-          <button class="primario" onclick="guardarGuia('${s.id}')">Guardar guía</button>
-          <p class="error oculto" id="gd-error"></p>
-        </div>
-      ` : ""}
-    </div>
+      `}
+    </div>` : ""}
 
     <!-- FACTURA -->
     <div class="card">
@@ -2415,7 +2400,7 @@ function recalcMontos(pref) {
 async function avanzarEstado(id, estado) {
   const paso = {
     enviada: ["Marcar como enviada", "La hoja de solicitud se da por enviada a la empresa."],
-    recibida: ["Marcar material recibido", "Confirma que el material llegó. Registra antes las guías de despacho."],
+    recibida: ["Marcar material recibido", "Confirma que el material llegó."],
     cerrada: ["Cerrar el expediente", "Una vez cerrado el expediente no se agregan más documentos."],
   }[estado];
   if (paso && !await confirmar({ titulo: paso[0], texto: paso[1], boton: "Confirmar" })) return;
@@ -2465,6 +2450,22 @@ async function guardarFactura(solicitudId) {
   const fecha = document.getElementById("fc-fecha").value || null;
   const monto_neto = parseFloat(document.getElementById("fc-neto").value) || 0;
   if (!numero || !fecha || !monto_neto) { errorEl.textContent = "N° de factura, fecha y monto neto son obligatorios."; errorEl.classList.remove("oculto"); return; }
+
+  // Aviso de factura compartida: el mismo N° ya vigente en OTRA solicitud. Es lo
+  // normal cuando una factura cubre varias OC (se registra una vez por solicitud,
+  // con la parte que le corresponde); el aviso evita duplicarla por error.
+  const { data: mismas } = await sb.from("factura").select("solicitud_id")
+    .eq("numero", numero).neq("solicitud_id", solicitudId).or("anulado.is.null,anulado.eq.false");
+  if (mismas && mismas.length) {
+    const ids = [...new Set(mismas.map(m => m.solicitud_id))];
+    const { data: otras } = await sb.from("solicitud").select("*").in("id", ids);
+    const lista = (otras || []).map(o => numSol(o) || "s/n").join(", ") || "otra solicitud";
+    if (!await confirmar({
+      titulo: "Factura N° " + numero + " ya registrada",
+      texto: "Este N° ya está en: " + lista + ". Continúa solo si la misma factura cubre varias órdenes de compra y aquí ingresas la parte de ESTA solicitud (la suma de todas debe dar el total de la factura).",
+      boton: "Es factura compartida, guardar",
+    })) return;
+  }
 
   const { url, error: upErr } = await subirArchivo("facturas", document.getElementById("fc-archivo").files[0]);
   if (upErr) { errorEl.textContent = upErr; errorEl.classList.remove("oculto"); return; }
