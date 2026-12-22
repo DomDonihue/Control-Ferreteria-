@@ -1871,7 +1871,9 @@ function fcsRecalc() {
   const totN = parseFloat(document.getElementById("fcs-neto").value) || 0;
   const totB = parseFloat(document.getElementById("fcs-bruto").value) || 0;
   // Partes de esta misma factura ya registradas antes (mismo N° vigente).
-  const ya = numero ? st.vigentes.filter(f => f.numero === numero) : [];
+  // Se compara sin espacios, signos ni ceros a la izquierda ("21224", " 21224", "N° 021224" son la misma).
+  const norm = (t) => { const d = String(t ?? "").replace(/\D/g, "").replace(/^0+/, ""); return d || String(t ?? "").trim().toLowerCase(); };
+  const ya = numero ? st.vigentes.filter(f => norm(f.numero) === norm(numero)) : [];
   let sN = ya.reduce((a, f) => a + Number(f.monto_neto || 0), 0);
   let sB = ya.reduce((a, f) => a + Number(f.monto_bruto || 0), 0);
   const elegidas = [];
@@ -1887,7 +1889,7 @@ function fcsRecalc() {
   const mon = (d) => d === 0 ? `<b style="color:var(--ok,green)">cuadra</b>` : `<b style="color:var(--warn)">${d > 0 ? "faltan " : "sobran "}${money(Math.abs(d))}</b>`;
   document.getElementById("fcs-resumen").innerHTML = `
     <span>Solicitudes elegidas: <b>${elegidas.length}</b></span>
-    ${ya.length ? `<span>Ya registradas con este N°: <b>${ya.length}</b> (${money(ya.reduce((a, f) => a + Number(f.monto_bruto || 0), 0))} bruto)</span>` : ""}
+    ${!numero ? `<span style="color:var(--warn)">Escribe arriba el N° de factura: así se cuentan las partes que ya estén registradas con ese N°.</span>` : ya.length ? `<span>Ya registradas con este N°: <b>${ya.length}</b> (${money(ya.reduce((a, f) => a + Number(f.monto_bruto || 0), 0))} bruto)</span>` : `<span style="color:var(--warn)">Ninguna solicitud tiene aún registrada la factura N° ${esc(numero)}: se repartirá el total completo.</span>`}
     <span>Neto repartido: <b>${money(sN)}</b> de ${money(totN)} · ${mon(difN)}</span>
     <span>Bruto repartido: <b>${money(sB)}</b> de ${money(totB)} · ${mon(difB)}</span>`;
   document.getElementById("fcs-guardar").disabled = !cuadra;
