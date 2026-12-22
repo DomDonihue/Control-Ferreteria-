@@ -1749,6 +1749,7 @@ async function vistaExpedientes(filtroUnidad) {
     <div class="card">
       <h3 style="margin-top:0">Expedientes de solicitudes</h3>
       <p class="hint">Cada solicitud reúne su hoja y su factura. Haz clic para abrir el expediente.</p>
+      ${puedeOperar() ? `<button class="secundario" onclick="vistaFacturaCompartida()">Factura compartida (una factura, varias solicitudes)</button>` : ""}
       ${filtroUnidad ? `<p class="hint">Filtrado por unidad: <strong>${esc(filtroUnidad)}</strong> · <a href="#" onclick="vistaExpedientes();return false;">quitar filtro</a></p>` : ""}
       ${listaBarra("exp", ESTADOS_SOLICITUD)}
     </div>
@@ -1785,6 +1786,153 @@ async function vistaExpedientes(filtroUnidad) {
 }
 
 function abrirExpediente(id) { editarFacturaId = null; vistaExpediente(id); }
+
+// ---------- Factura compartida: una factura que cubre varias solicitudes ----------
+// Se carga una sola vez y se reparte entre las solicitudes elegidas. Cada una
+// recibe su propia fila de factura (mismo N°, su parte) y descuenta su parte del
+// convenio. Solo guarda si las partes suman exactamente el total de la factura.
+async function vistaFacturaCompartida() {
+  if (!puedeOperar()) { alert("Solo el ITO o el administrador pueden registrar facturas."); return; }
+  vista().innerHTML = "<div class='card'>Cargando solicitudes…</div>";
+  const [{ data: sols, error }, { data: guias }, { data: facturas }] = await Promise.all([
+    cargarTodas(() => sb.from("solicitud").select("*, unidad(nombre), solicitud_detalle(cantidad_solicitada, precio_unitario_neto, articulo(precio_neto))").in("estado", ["aprobada", "enviada", "recibida"]).order("creado_en", { ascending: true }).order("id")),
+    cargarTodas(() => sb.from("guia_despacho").select("solicitud_id, monto_neto, monto_bruto, anulado").order("id")),
+    cargarTodas(() => sb.from("factura").select("solicitud_id, numero, monto_neto, monto_bruto, anulado").order("id")),
+  ]);
+  if (error) { vista().innerHTML = `<div class="card error">${esc(error.message)}</div>`; return; }
+
+  const vigentes = (facturas || []).filter(f => !f.anulado);
+  const conFactura = new Set(vigentes.map(f => f.solicitud_id));
+  // Monto sugerido por solicitud: sus guías vigentes; si no hay, el estimado por precios del contrato.
+  const filas = (sols || []).filter(s => !conFactura.has(s.id)).map(s => {
+    const g = (guias || []).filter(x => x.solicitud_id === s.id && !x.anulado);
+    let neto = 0, bruto = 0;
+    if (g.length) {
+      neto = g.reduce((a, x) => a + Number(x.monto_neto || 0), 0);
+      bruto = g.reduce((a, x) => a + Number(x.monto_bruto || 0), 0);
+    } else {
+      const det = s.solicitud_detalle || [];
+      if (det.some(d => valorUnitarioNeto(d) != null)) { const t = totalesDetalle(det); neto = t.neto; bruto = t.bruto; }
+    }
+    return { s, neto, bruto, deGuias: g.length > 0 };
+  });
+  window._fcs = { filas, vigentes };
+
+  vista().innerHTML = `
+    <button class="exp-volver" onclick="vistaExpedientes()">← Volver a expedientes</button>
+    <div class="card">
+      <h3 style="margin-top:0">Factura compartida entre varias solicitudes</h3>
+      <p class="hint">Para una factura única que cubre varias órdenes de compra. Se carga una vez, se reparte entre las solicitudes que elijas y cada una descuenta su parte del convenio. Las partes deben sumar exactamente el total de la factura.</p>
+      <div class="linea-detalle" style="grid-template-columns:1fr 1fr 1fr">
+        <div><label>N° factura</label><input id="fcs-num" placeholder="Ej: 21224" oninput="fcsRecalc()"></div>
+        <div><label>Fecha</label><input id="fcs-fecha" type="date"></div>
+        <div><label>Fecha de pago (opcional)</label><input id="fcs-pago" type="date"></div>
+      </div>
+      <div class="linea-detalle" style="grid-template-columns:1fr 1fr 1fr">
+        <div><label>Total neto de la factura</label><input id="fcs-neto" type="number" min="0" step="1" oninput="recalcMontos('fcs');fcsRecalc()"></div>
+        <div><label>IVA (19%)</label><input id="fcs-iva" type="number" min="0" step="1" oninput="fcsRecalc()"></div>
+        <div><label>Total bruto de la factura</label><input id="fcs-bruto" type="number" min="0" step="1" oninput="fcsRecalc()"></div>
+      </div>
+      <label>Adjuntar factura (PDF)</label>
+      <input id="fcs-archivo" type="file" accept=".pdf,image/*">
+    </div>
+    <div class="card">
+      <h4 style="margin-top:0">Solicitudes que cubre</h4>
+      <p class="hint">Marca las solicitudes y ajusta la parte de cada una. Los montos vienen de sus guías (o del estimado por precios del contrato). Al cambiar el neto, el bruto se recalcula; si hace falta cuadrar un peso, corrige el bruto a mano. Las solicitudes que ya tienen factura no aparecen: si una debe cambiarse, anula primero su factura.</p>
+      ${filas.length ? `<div style="overflow-x:auto"><table>
+        <tr><th></th><th>N°</th><th>Fecha</th><th>Motivo</th><th>Estado</th><th class="num">Neto</th><th class="num">Bruto</th></tr>
+        ${filas.map((f, i) => `<tr>
+          <td><input type="checkbox" id="fcs-c-${i}" onchange="fcsRecalc()"></td>
+          <td class="num">${esc(numSol(f.s)) || "—"}</td>
+          <td>${f.s.fecha_solicitud || ""}</td>
+          <td>${esc(f.s.motivo)}</td>
+          <td><span class="pill ${f.s.estado}">${f.s.estado}</span>${f.deGuias ? "" : ` <span class="hint" title="Sin guías: monto estimado por precios del contrato">(estimado)</span>`}</td>
+          <td class="num"><input id="fcs-n-${i}" type="number" min="0" step="1" value="${f.neto || ""}" style="width:8.5rem" oninput="fcsNeto(${i})"></td>
+          <td class="num"><input id="fcs-b-${i}" type="number" min="0" step="1" value="${f.bruto || ""}" style="width:8.5rem" oninput="fcsRecalc()"></td>
+        </tr>`).join("")}
+      </table></div>` : `<p class="hint">No hay solicitudes aprobadas, enviadas o recibidas sin factura.</p>`}
+      <div class="totales" id="fcs-resumen" style="margin-top:1rem"></div>
+      <p class="error oculto" id="fcs-error"></p>
+      <button class="primario" id="fcs-guardar" onclick="guardarFacturaCompartida()">Registrar factura y descontar del convenio</button>
+    </div>`;
+  fcsRecalc();
+}
+
+function fcsNeto(i) {
+  const n = parseFloat(document.getElementById("fcs-n-" + i).value) || 0;
+  document.getElementById("fcs-b-" + i).value = n ? calcBruto(n) : "";
+  fcsRecalc();
+}
+
+// Suma lo repartido y lo compara con el total de la factura. Devuelve el estado para guardar.
+function fcsRecalc() {
+  const st = window._fcs; if (!st) return null;
+  const numero = document.getElementById("fcs-num").value.trim();
+  const totN = parseFloat(document.getElementById("fcs-neto").value) || 0;
+  const totB = parseFloat(document.getElementById("fcs-bruto").value) || 0;
+  // Partes de esta misma factura ya registradas antes (mismo N° vigente).
+  const ya = numero ? st.vigentes.filter(f => f.numero === numero) : [];
+  let sN = ya.reduce((a, f) => a + Number(f.monto_neto || 0), 0);
+  let sB = ya.reduce((a, f) => a + Number(f.monto_bruto || 0), 0);
+  const elegidas = [];
+  st.filas.forEach((f, i) => {
+    if (!document.getElementById("fcs-c-" + i).checked) return;
+    const n = parseFloat(document.getElementById("fcs-n-" + i).value) || 0;
+    const b = parseFloat(document.getElementById("fcs-b-" + i).value) || 0;
+    sN += n; sB += b;
+    elegidas.push({ f, n, b });
+  });
+  const difN = totN - sN, difB = totB - sB;
+  const cuadra = totN > 0 && totB > 0 && difN === 0 && difB === 0 && elegidas.length > 0 && elegidas.every(e => e.n > 0 && e.b >= e.n);
+  const mon = (d) => d === 0 ? `<b style="color:var(--ok,green)">cuadra</b>` : `<b style="color:var(--warn)">${d > 0 ? "faltan " : "sobran "}${money(Math.abs(d))}</b>`;
+  document.getElementById("fcs-resumen").innerHTML = `
+    <span>Solicitudes elegidas: <b>${elegidas.length}</b></span>
+    ${ya.length ? `<span>Ya registradas con este N°: <b>${ya.length}</b> (${money(ya.reduce((a, f) => a + Number(f.monto_bruto || 0), 0))} bruto)</span>` : ""}
+    <span>Neto repartido: <b>${money(sN)}</b> de ${money(totN)} · ${mon(difN)}</span>
+    <span>Bruto repartido: <b>${money(sB)}</b> de ${money(totB)} · ${mon(difB)}</span>`;
+  document.getElementById("fcs-guardar").disabled = !cuadra;
+  return { numero, elegidas, cuadra };
+}
+
+async function guardarFacturaCompartida() {
+  const r = fcsRecalc();
+  const errorEl = document.getElementById("fcs-error");
+  errorEl.classList.add("oculto");
+  const falla = (t) => { errorEl.textContent = t; errorEl.classList.remove("oculto"); };
+  if (!r) return;
+  const fecha = document.getElementById("fcs-fecha").value || null;
+  if (!r.numero || !fecha) return falla("N° de factura y fecha son obligatorios.");
+  if (!r.cuadra) return falla("Las partes no suman el total de la factura.");
+  const total = r.elegidas.reduce((a, e) => a + e.b, 0);
+  if (!await confirmar({
+    titulo: "Registrar factura N° " + r.numero,
+    texto: `Se registrará en ${r.elegidas.length} solicitud(es) y se descontarán ${money(total)} del convenio, cada una con su parte.`,
+    boton: "Registrar y descontar",
+  })) return;
+  if (!_lock()) return;
+  try {
+    const { url, error: upErr } = await subirArchivo("facturas", document.getElementById("fcs-archivo").files[0]);
+    if (upErr) return falla(upErr);
+    const hechas = [];
+    for (const { f, n, b } of r.elegidas) {
+      const { data: nueva, error } = await sb.from("factura").insert({
+        solicitud_id: f.s.id, numero: r.numero, fecha,
+        monto_neto: n, iva: b - n, monto_bruto: b,
+        fecha_pago: document.getElementById("fcs-pago").value || null,
+        archivo_url: url, creado_por: perfilActual.id,
+      }).select("id").single();
+      if (error) {
+        falla(`Se detuvo en ${numSol(f.s) || "una solicitud"}: ${error.message}. Ya registradas: ${hechas.join(", ") || "ninguna"}. No repitas esas: vuelve a abrir esta pantalla y completa las que faltan con el mismo N°.`);
+        return;
+      }
+      await sb.from("solicitud").update({ estado: "facturada" }).eq("id", f.s.id);
+      const ok = await descontarDelConvenio(nueva.id);
+      hechas.push((numSol(f.s) || "s/n") + (ok ? "" : " (sin descontar)"));
+    }
+    alert("Factura " + r.numero + " registrada y descontada en: " + hechas.join(", ") + ".");
+    vistaExpedientes();
+  } finally { _unlock(); }
+}
 
 // Precio unitario neto del artículo (listado de precios del contrato) y total
 // de lo solicitado. Los productos sin precio se avisan y no suman.
