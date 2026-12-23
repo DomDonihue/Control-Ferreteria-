@@ -160,6 +160,10 @@ nav.tabs button.activo .nav-ico{ color:#fff; }
 .stat.warn{ border-left-color:var(--warn); }
 .stat.critical{ border-left-color:var(--critical); }
 .stat .label{ font-size:.72rem; text-transform:uppercase; letter-spacing:.05em; font-weight:700; color:var(--ink-soft); }
+/* Tarjetas del Inicio: el título ocupa siempre el alto de dos líneas y se apoya abajo,
+   así las cifras quedan a la misma altura aunque un título (p. ej. "Comprometido
+   (facturado)") pase a dos líneas. */
+.stat-row .stat .label{ min-height:2.6em; line-height:1.3; display:flex; align-items:flex-end; }
 .stat-ico{
   width:34px; height:34px; border-radius:10px; margin-bottom:.7rem;
   display:flex; align-items:center; justify-content:center; position:relative; z-index:1;
