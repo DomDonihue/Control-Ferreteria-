@@ -3501,7 +3501,7 @@ async function preciosDesdeFormulario(file, items) {
     esHevia = /hevia/i.test(lineas.join(" "));
   }
   const norm = (t) => (t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-  const palabras = (t) => new Set((t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2));
+  const palabras = (t) => new Set((t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 || /^\d+$/.test(w)));
   const similitud = (a, b) => { const A = palabras(a), B = palabras(b); if (!A.size || !B.size) return 0; let c = 0; A.forEach(w => { if (B.has(w)) c++; }); return c / Math.min(A.size, B.size); };
   const precios = items.map(() => "");
   const usados = new Set();
@@ -3511,9 +3511,11 @@ async function preciosDesdeFormulario(file, items) {
     let idx = items.findIndex((x, k) => !usados.has(k) && norm(x.producto) === norm(it.producto));
     if (idx < 0) {   // nombre parecido (la cotización puede abreviar o tener otra ortografía)
       let mejor = 0.6;
-      items.forEach((x, k) => { if (usados.has(k)) return; const s = similitud(x.producto, it.producto); if (s >= mejor) { mejor = s; idx = k; } });
+      items.forEach((x, k) => { if (usados.has(k)) return; const s = similitud(x.producto, it.producto); if (s > mejor || (s === mejor && idx < 0)) { mejor = s; idx = k; } });
     }
-    if (idx < 0 && items[i] && !usados.has(i)) { idx = i; sinCalzar++; }
+    // Por posición solo en formularios (misma lista que la solicitud); una cotización de texto puede traer
+    // productos de más y asignarlos por posición pisaría los precios de otros productos.
+    if (idx < 0 && formato === "formulario" && items[i] && !usados.has(i)) { idx = i; sinCalzar++; }
     if (idx >= 0) {
       usados.add(idx); precios[idx] = it.precio; leidos++;
       if (formato === "cotizacion" && Number(items[idx].cantidad) !== Number(it.cantidad)) otraCantidad++;
@@ -3831,7 +3833,8 @@ async function vistaProceso(id) {
   const tarjetaOferta = (s) => {
     const o = por[s.slot];
     const t = totalOferta(items, o);
-    const puede = editable && (esITO || s.slot !== 1);   // la de Hevia solo la sube el ITO
+    // La de Hevia solo la sube el ITO; puede cargarla ya estando "por emitir" si el proveedor la entregó antes.
+    const puede = (editable && (esITO || s.slot !== 1)) || (p.estado === "borrador" && esITO && s.slot === 1);
     return `<div class="card" id="oferta-${s.slot}" data-archivo="${esc(o ? o.archivo_url || "" : "")}" style="margin-top:.8rem">
       <div class="exp-seccion"><h4>${s.titulo}</h4>${t ? `<span class="pill aprobada">completa · ${money(t.neto)} neto</span>` : (o ? `<span class="pill pendiente">incompleta</span>` : `<span class="hint">sin registrar</span>`)}</div>
       <div class="linea-detalle" style="grid-template-columns:2fr 1fr 1fr">
@@ -3916,7 +3919,11 @@ async function vistaProceso(id) {
         <h4 style="margin-top:0">Cotizaciones externas recibidas (${[2, 3].filter(s => totalOferta(items, por[s])).length} de 2 completas)</h4>
         ${(ofertas || []).length ? comparativoHTML(p, ofertas) : `<p class="hint">Aún no hay cotizaciones externas registradas.</p>`}
         <p class="hint">${(ofertas || []).filter(o => o.archivo_url).map(o => `${enlaceArchivo(o.archivo_url, `Cotización ${esc(o.proveedor)}`)}`).join(" · ")}</p>
-      </div>` : ""}
+      </div>
+      ${p.estado === "borrador" && esITO ? `
+        <h4 style="margin:1.2rem 0 .2rem">Cotización del proveedor del contrato</h4>
+        <p class="hint">Si Hevia ya te entregó su cotización, súbela aquí: el sistema lee los precios y los compara con las 2 externas. Después pulsa «Guardar esta cotización».</p>
+        ${tarjetaOferta(SLOTS_COTIZACION.find(s => s.slot === 1))}` : ""}` : ""}
 
     ${!sinEmitir ? `
       <h4 style="margin:1.2rem 0 .2rem">Cotizaciones recibidas (${completas} de 3 completas)</h4>
