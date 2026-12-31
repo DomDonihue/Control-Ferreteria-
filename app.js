@@ -3506,6 +3506,8 @@ async function preciosDesdeFormulario(file, items) {
   const precios = items.map(() => "");
   const usados = new Set();
   let leidos = 0, sinCalzar = 0, otraCantidad = 0;
+  const revisar = [];   // productos cuya cantidad cotizada difiere de la pedida (posible otra unidad: rollo, caja, pack…)
+  const otraUnidad = /\b(rollos?|cajas?|packs?|pack|paquetes?|sets?|docenas?|bolsas?|pallets?|kits?)\b/i;
   d.items.forEach((it, i) => {
     if (!(it.precio > 0)) return;
     let idx = items.findIndex((x, k) => !usados.has(k) && norm(x.producto) === norm(it.producto));
@@ -3518,17 +3520,22 @@ async function preciosDesdeFormulario(file, items) {
     if (idx < 0 && formato === "formulario" && items[i] && !usados.has(i)) { idx = i; sinCalzar++; }
     if (idx >= 0) {
       usados.add(idx); precios[idx] = it.precio; leidos++;
-      if (formato === "cotizacion" && Number(items[idx].cantidad) !== Number(it.cantidad)) otraCantidad++;
+      if (formato === "cotizacion" && Number(items[idx].cantidad) !== Number(it.cantidad)) {
+        otraCantidad++;
+        revisar.push({ producto: items[idx].producto, pedido: items[idx].cantidad, cotizado: it.cantidad, linea: it.producto, unidad: otraUnidad.test(it.producto) });
+      }
     }
   });
-  return { precios, leidos, sinCalzar, sinPrecio: items.length - leidos, otraCantidad, formato, numero, fecha, proveedor, esHevia, sobran: Math.max(0, d.items.filter(it => it.precio > 0).length - leidos) };
+  return { precios, leidos, sinCalzar, sinPrecio: items.length - leidos, otraCantidad, revisar, formato, numero, fecha, proveedor, esHevia, sobran: Math.max(0, d.items.filter(it => it.precio > 0).length - leidos) };
 }
 
 function mensajePreciosFormulario(r) {
   if (!r.leidos) return "No se encontraron valores netos en ese PDF. Si es un formulario, ¿el proveedor lo completó y lo guardó con el botón de descarga (no con «Imprimir a PDF»)? Si es su cotización, debe ser el PDF original (no una foto ni un escaneo).";
   return `Se leyeron ${r.leidos} precio(s)${r.formato === "cotizacion" ? " de la cotización del proveedor" : ""}.` +
     (r.sinCalzar ? ` ${r.sinCalzar} se asignaron por posición porque el nombre del producto no coincide: revísalos.` : "") +
-    (r.otraCantidad ? ` ${r.otraCantidad} producto(s) tienen una cantidad distinta a la solicitada: revísalos.` : "") +
+    (r.otraCantidad ? ` ⚠ REVISA la cantidad/unidad de ${r.otraCantidad} producto(s): ` + (r.revisar || []).map(v =>
+        `«${v.producto}» (pedido ${v.pedido}, cotizado ${v.cotizado}${v.unidad ? ": el proveedor cotiza por rollo/caja/pack, el precio puede no ser por unidad" : ""})`).join("; ") +
+        `. Si el precio es por el lote completo, divídelo por la cantidad pedida antes de guardar.` : "") +
     (r.sobran ? ` ${r.sobran} línea(s) de la cotización no corresponden a ningún producto de la solicitud.` : "") +
     (r.sinPrecio ? ` Faltan ${r.sinPrecio} producto(s) sin valor neto.` : "");
 }
